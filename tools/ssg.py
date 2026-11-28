@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""ssg - the boilerplate's static site generator (Python 3.8+, standard library only).
+
+Usage:
+    python3 tools/ssg.py build   [--config FILE] [--quiet]
+    python3 tools/ssg.py serve   [--config FILE] [--port N] [--host H] [--verbose]
+    python3 tools/ssg.py clean   [--config FILE]
+
+Settings live in site.config.json at the project root.
+"""
+
+import argparse
+import os
+import sys
+
+if sys.version_info < (3, 8):
+    sys.exit("ssg needs Python 3.8 or newer (found %s)" % sys.version.split()[0])
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+
+from ssglib import site as sitelib  # noqa: E402
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="ssg", description="Build and serve the site.")
+    parser.add_argument("--config", help="path to the config file (default: site.config.json)")
+    sub = parser.add_subparsers(dest="command")
+    b = sub.add_parser("build", help="clean the output folder and build the site")
+    b.add_argument("--quiet", "-q", action="store_true", help="only print the summary")
+    s = sub.add_parser("serve", help="build, serve with live reload, rebuild on change")
+    s.add_argument("--port", "-p", type=int, help="port (default from config, 8080)")
+    s.add_argument("--host", help="host (default from config, localhost)")
+    s.add_argument("--verbose", "-v", action="store_true", help="log requests and tracebacks")
+    sub.add_parser("clean", help="delete the output folder")
+    args = parser.parse_args(argv)
+
+    if not args.command:
+        parser.print_help()
+        return 1
+
+    root = ROOT
+    config_path = os.path.abspath(args.config) if args.config else None
+    if config_path:
+        root = os.path.dirname(config_path)
+    os.chdir(root)
+
+    def make_site(log=print):
+        config = sitelib.load_config(root, config_path)
+        return sitelib.Site(config, log=log)
+
+    try:
+        if args.command == "clean":
+            site = make_site()
+            removed = site.clean()
+            print("[ssg] removed %s" % os.path.relpath(site.output) if removed else "[ssg] nothing to clean")
+            return 0
+
+        if args.command == "build":
+            site = make_site(log=(lambda *a: None) if args.quiet else print)
+            pages, copied, secs = site.build(clean=True)
+            print("[ssg] built %d page(s), copied %d file(s) to %s in %.2fs"
+                  % (pages, copied, os.path.relpath(site.output), secs))
+            return 0
+
+        if args.command == "serve":
+            from ssglib import server
+            config = sitelib.load_config(root, config_path)
+            srv = config.get("server", {})
+            watch = [os.path.join(root, p) for p in config.get("watch", [config["input"]])]
+            if config_path or os.path.isfile(os.path.join(root, "site.config.json")):
+                watch.append(config_path or os.path.join(root, "site.config.json"))
+            server.serve(
+                lambda: make_site(log=lambda *a: None),
+                watch,
+                host=args.host or srv.get("host", "localhost"),
+                port=args.port or int(srv.get("port", 8080)),
+                verbose=args.verbose,
+            )
+            return 0
+    except sitelib.BuildError as e:
+        print("[ssg] error: %s" % e, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
