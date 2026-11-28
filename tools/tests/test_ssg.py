@@ -6,7 +6,7 @@ import shutil
 import tempfile
 import unittest
 
-from ssglib import liquid, markdown, site, yamlish
+from ssglib import liquid, markdown, scripts, site, yamlish
 
 
 class YamlTests(unittest.TestCase):
@@ -288,6 +288,94 @@ class PermalinkAndDeployTests(unittest.TestCase):
         self.assertIn('var u = "/raw";', html)          # scripts untouched
         self.assertIn("/custom/path/|/repo/x/", html)     # page.url unprefixed, url filter prefixed
         self.assertNotIn("/repo/", self.read("public/custom/path/index.html"))
+
+
+ENTRY = """const FRAMEWORK = {};
+// ssg:imports:begin
+// ssg:imports:end
+
+((window, APP) => {
+  // ssg:register:begin
+  // ssg:register:end
+
+  APP.start.run(APP);
+})(window, FRAMEWORK, undefined);
+"""
+
+
+class ScriptsTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.write("dev/js/scripts.js", ENTRY)
+        for f in ("app/components.js", "app/run.js", "directives/breakpoint.js",
+                  "directives/resize-stop.js", "components/test.js"):
+            self.write("dev/js/" + f, "export default 1;\n")
+        self.write("dev/js/json/data.json", "{}")
+        self.config = {"root": self.root}
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def entry(self):
+        with open(os.path.join(self.root, "dev", "js", "scripts.js"), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_generates_imports_and_groups(self):
+        changed, added, removed, unmatched, _ = scripts.sync(self.root, self.config)
+        self.assertTrue(changed)
+        self.assertEqual(unmatched, [])
+        text = self.entry()
+        self.assertIn('import components from "./app/components.js";\nimport breakpoint from', text)
+        self.assertIn('import resizeStop from "./directives/resize-stop.js";', text)
+        self.assertIn("  APP.directives = {\n    components,\n    breakpoint,\n    resizeStop,\n  };", text)
+        self.assertIn("  APP.components = {\n    test,\n  };", text)
+        self.assertIn("  APP.start = {\n    run,\n  };", text)
+        self.assertTrue(text.startswith("const FRAMEWORK = {};"))       # hand-written parts kept
+        self.assertIn("  APP.start.run(APP);", text)
+        self.assertFalse(scripts.sync(self.root, self.config)[0])         # second run: no change
+
+    def test_add_remove_and_name_clash(self):
+        scripts.sync(self.root, self.config)
+        self.write("dev/js/components/breakpoint.js", "export default 1;\n")
+        os.remove(os.path.join(self.root, "dev", "js", "directives", "resize-stop.js"))
+        _, added, removed, _, _ = scripts.sync(self.root, self.config)
+        self.assertEqual(added, ["./components/breakpoint.js"])
+        self.assertEqual(removed, ["./directives/resize-stop.js"])
+        text = self.entry()
+        self.assertIn('import directivesBreakpoint from "./directives/breakpoint.js";', text)
+        self.assertIn("breakpoint: componentsBreakpoint,", text)
+        self.assertNotIn("resize", text)
+
+    def test_unmatched_excluded_and_errors(self):
+        self.write("dev/js/utils/helper.js", "export default 1;\n")
+        self.write("dev/js/components/skip.test.js", "export default 1;\n")
+        cfg = {"root": self.root, "scripts": {"exclude": ["**/*.test.js"]}}
+        _, _, _, unmatched, _ = scripts.sync(self.root, cfg)
+        self.assertEqual(unmatched, ["utils/helper.js"])
+        self.assertNotIn("skip", self.entry())
+        self.write("dev/js/components/sub/test.js", "export default 1;\n")
+        with self.assertRaises(scripts.ScriptsError):
+            scripts.sync(self.root, cfg)
+        self.write("dev/js/scripts.js", "console.log(1);\n")
+        os.remove(os.path.join(self.root, "dev", "js", "components", "sub", "test.js"))
+        with self.assertRaises(scripts.ScriptsError) as cm:
+            scripts.sync(self.root, cfg)
+        self.assertIn("markers", str(cm.exception))
+
+    def test_auto_off_leaves_file_alone_on_build(self):
+        self.write("dev/index.md", "# Hi\n")
+        self.write("site.config.json", '{"scripts": {"auto": false}}')
+        s = site.Site(site.load_config(self.root), log=lambda *a: None)
+        s.build()
+        self.assertEqual(self.entry(), ENTRY)
+        self.assertTrue(s.sync_scripts(force=True))                       # `make scripts` still works
+        self.assertIn("APP.components = {", self.entry())
 
 
 if __name__ == "__main__":

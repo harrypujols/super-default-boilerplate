@@ -28,6 +28,16 @@
     "nojekyll": true,
     "keep": ["CNAME"]
   },
+  "scripts": {
+    "auto": true,
+    "entry": "dev/js/scripts.js",
+    "groups": {
+      "directives": ["app/components.js", "directives/**/*.js"],
+      "components": ["components/**/*.js"],
+      "start": ["app/**/*.js"]
+    },
+    "exclude": []
+  },
   "server": {
     "host": "localhost",
     "port": 8080

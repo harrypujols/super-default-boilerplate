@@ -183,6 +183,8 @@ def serve(make_site, watch_paths, host="localhost", port=8080, verbose=False):
                 state = _snapshot(watch_paths)
                 print("[ssg] change: %s" % ", ".join(os.path.relpath(c) for c in changed[:5]) + (" …" if len(changed) > 5 else ""))
                 _, ok = rebuild()
+                # the build may rewrite dev/js/scripts.js; don't treat that as a new change
+                state = _snapshot(watch_paths)
                 if ok:
                     broadcaster.notify("reload")
     except KeyboardInterrupt:
