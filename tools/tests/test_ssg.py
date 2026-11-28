@@ -1,0 +1,211 @@
+"""Unit tests for the site tooling. Run with `make test`."""
+
+import datetime
+import os
+import shutil
+import tempfile
+import unittest
+
+from ssglib import liquid, markdown, site, yamlish
+
+
+class YamlTests(unittest.TestCase):
+    def test_scalars_and_nesting(self):
+        data = yamlish.load(
+            "title: Hello  # comment\n"
+            "count: 3\nratio: 1.5\nflag: true\nnone: ~\n"
+            "date: 2024-03-05\n"
+            "quoted: \"a: b\"\n"
+            "url: http://example.com:8080/x\n"
+            "nested:\n  deep:\n    key: value\n"
+        )
+        self.assertEqual(data["title"], "Hello")
+        self.assertEqual(data["count"], 3)
+        self.assertEqual(data["ratio"], 1.5)
+        self.assertIs(data["flag"], True)
+        self.assertIsNone(data["none"])
+        self.assertEqual(data["date"], datetime.date(2024, 3, 5))
+        self.assertEqual(data["quoted"], "a: b")
+        self.assertEqual(data["url"], "http://example.com:8080/x")
+        self.assertEqual(data["nested"], {"deep": {"key": "value"}})
+
+    def test_lists(self):
+        data = yamlish.load(
+            "tags: [a, 'b', {c: 1}]\n"
+            "nav:\n  - title: Home\n    url: /\n  - title: About\n    url: /about/\n"
+            "flat:\n- x\n- y\n"
+        )
+        self.assertEqual(data["tags"], ["a", "b", {"c": 1}])
+        self.assertEqual(data["nav"][1], {"title": "About", "url": "/about/"})
+        self.assertEqual(data["flat"], ["x", "y"])
+
+    def test_block_scalars(self):
+        data = yamlish.load("lit: |\n  one\n  two\nfold: >-\n  hello\n  world\n")
+        self.assertEqual(data["lit"], "one\ntwo\n")
+        self.assertEqual(data["fold"], "hello world")
+
+
+class LiquidTests(unittest.TestCase):
+    def render(self, src, **data):
+        return liquid.Environment().from_string(src).render(data)
+
+    def test_output_and_filters(self):
+        self.assertEqual(self.render("{{ x | default: 'page' }}"), "page")
+        self.assertEqual(self.render("{{ x | default: 'page' }}", x=""), "page")
+        self.assertEqual(self.render("{{ a.b | upcase }}", a={"b": "hi"}), "HI")
+        self.assertEqual(self.render("{{ 'Hello World!' | slugify }}"), "hello-world")
+        self.assertEqual(self.render("{{ '<b>' | escape }}"), "&lt;b&gt;")
+        self.assertEqual(self.render("{{ 10 | divided_by: 4 }} {{ 10.0 | divided_by: 4 }}"), "2 2.5")
+        self.assertEqual(self.render("{{ '2024-01-05' | date: '%B %-d, %Y' }}"), "January 5, 2024")
+
+    def test_control_flow(self):
+        src = "{% for x in xs %}{% if x > 1 and x < 4 %}{{ x }}{% elsif x == 4 %}!{% endif %}{% endfor %}"
+        self.assertEqual(self.render(src, xs=[1, 2, 3, 4]), "23!")
+        self.assertEqual(self.render("{% unless a %}no{% endunless %}"), "no")
+        self.assertEqual(self.render("{% case n %}{% when 1, 2 %}low{% else %}hi{% endcase %}", n=2), "low")
+        self.assertEqual(self.render("{% for i in (1..3) reversed %}{{ forloop.index }}{{ i }}{% endfor %}"), "132231")
+        self.assertEqual(self.render("{% if s == empty %}e{% endif %}", s=""), "e")
+        # only nil and false are falsy in Liquid
+        self.assertEqual(self.render("{% if s %}t{% endif %}", s=""), "t")
+
+    def test_assign_capture_raw_whitespace(self):
+        src = "{%- assign a = 'x' -%}\n {% capture c %}[{{ a }}]{% endcapture %}{{ c }}{% raw %}{{ y }}{% endraw %}"
+        self.assertEqual(self.render(src), "[x]{{ y }}")
+
+    def test_include(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(tmp, "greet.liquid"), "w") as fh:
+                fh.write("Hi {{ name }}")
+            env = liquid.Environment([tmp])
+            self.assertEqual(env.from_string("{% include 'greet.liquid', name: 'Bo' %}").render({}), "Hi Bo")
+            self.assertEqual(env.from_string("{% render 'greet', name: n %}").render({"n": "Al"}), "Hi Al")
+        finally:
+            shutil.rmtree(tmp)
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_matches_markdown_it(self):
+        self.assertEqual(markdown.render("# Hello World\n"), "<h1>Hello World</h1>\n")
+        self.assertEqual(
+            markdown.render("Some *em*, **strong**, `code` & [a](/x \"T\")."),
+            '<p>Some <em>em</em>, <strong>strong</strong>, <code>code</code> &amp; <a href="/x" title="T">a</a>.</p>\n',
+        )
+        self.assertEqual(
+            markdown.render("- one\n- two\n  - nested\n"),
+            "<ul>\n<li>one</li>\n<li>two\n<ul>\n<li>nested</li>\n</ul>\n</li>\n</ul>\n",
+        )
+        self.assertEqual(
+            markdown.render("```js\na < b\n```\n"),
+            '<pre><code class="language-js">a &lt; b\n</code></pre>\n',
+        )
+        self.assertEqual(markdown.render("<div>\n*raw*\n</div>\n"), "<div>\n*raw*\n</div>\n")
+        self.assertEqual(
+            markdown.render("| a | b |\n|---|--:|\n| 1 | 2 |\n"),
+            "<table>\n<thead>\n<tr>\n<th>a</th>\n<th style=\"text-align:right\">b</th>\n</tr>\n</thead>\n"
+            "<tbody>\n<tr>\n<td>1</td>\n<td style=\"text-align:right\">2</td>\n</tr>\n</tbody>\n</table>\n",
+        )
+
+
+class SiteTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.write("dev/_data/global.yml", "title: Site\n")
+        self.write("dev/_templates/layouts/page.liquid", "<title>{{ title | default: global.title }}</title>{{ content }}")
+        self.write("dev/index.md", "---\nlayout: page\n---\n# Hi\n")
+        self.write("dev/about.md", "---\nlayout: page\ntitle: About\ntags: nav\n---\nAbout {{ page.url }}\n")
+        self.write("dev/skip.md", "---\npermalink: false\n---\nx\n")
+        self.write("dev/static/a.txt", "static")
+        self.write("site.config.json", '{"passthrough": {"dev/static": "static"}}')
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(self, rel):
+        with open(os.path.join(self.root, *rel.split("/")), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_build(self):
+        s = site.Site(site.load_config(self.root), log=lambda *a: None)
+        pages, copied, _ = s.build()
+        self.assertEqual((pages, copied), (2, 1))
+        self.assertEqual(self.read("public/index.html"), "<title>Site</title><h1>Hi</h1>\n")
+        self.assertEqual(self.read("public/about/index.html"), "<title>About</title><p>About /about/</p>\n")
+        self.assertEqual(self.read("public/static/a.txt"), "static")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "public", "skip")))
+
+    def test_prune_removes_stale_files(self):
+        s = site.Site(site.load_config(self.root), log=lambda *a: None)
+        s.build()
+        os.remove(os.path.join(self.root, "dev", "about.md"))
+        s.build(clean=False)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "public", "about")))
+        self.assertTrue(os.path.exists(os.path.join(self.root, "public", "index.html")))
+
+
+class PaginationTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        w = self.write
+        w("site.config.json", '{"pagination": {"per_page": 2}, '
+          '"autopages": {"tags": {"layout": "tag", "permalink": "/tag/:tag/", "exclude": ["post"]}}}')
+        w("dev/_templates/layouts/tag.liquid", "{{ title }}:{% for p in paginator.posts %}{{ p.title }},{% endfor %}")
+        w("dev/_data/items.json", '[{"slug": "a"}, {"slug": "b"}, {"slug": "c"}]')
+        for i in range(1, 6):
+            extra = "\n  - news" if i <= 3 else ""
+            w("dev/posts/p%d.md" % i, "---\ntitle: P%d\ndate: 2024-01-0%d\ntags:\n  - post%s\n---\nOne.\n\nTwo.\n" % (i, i, extra))
+        w("dev/index.html", "---\ntitle: Blog\npagination:\n  collection: post\n---\n"
+          "{{ title }}|{% for p in paginator.posts %}{{ p.title }} {% endfor %}|{{ paginator.page }}/{{ paginator.total_pages }}"
+          "|{{ paginator.previous_page_path }}|{{ paginator.next_page_path }}|{{ paginator.posts.first.excerpt }}")
+        w("dev/item.liquid", "---\npagination:\n  data: items\n  size: 1\n  alias: item\npermalink: /items/{{ item.slug }}/\n---\n"
+          "{{ item.slug }}|{{ pagination.pageNumber }}|{{ pagination.href.next }}")
+        site.Site(site.load_config(self.root), log=lambda *a: None).build()
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(self, rel):
+        with open(os.path.join(self.root, "public", *rel.split("/")), encoding="utf-8") as fh:
+            return fh.read()
+
+    def test_jekyll_style_collection_pages(self):
+        self.assertEqual(self.read("index.html"), "Blog|P5 P4 |1/3||/page/2/|<p>One.</p>")
+        self.assertEqual(self.read("page/2/index.html"), "Blog - page 2|P3 P2 |2/3|/|/page/3/|<p>One.</p>")
+        self.assertEqual(self.read("page/3/index.html"), "Blog - page 3|P1 |3/3|/page/2/||<p>One.</p>")
+
+    def test_eleventy_style_data_pages(self):
+        self.assertEqual(self.read("items/a/index.html"), "a|0|/items/b/")
+        self.assertEqual(self.read("items/c/index.html"), "c|2|")
+
+    def test_tag_autopages(self):
+        self.assertEqual(self.read("tag/news/index.html"), "news:P3,P2,")
+        self.assertEqual(self.read("tag/news/page/2/index.html"), "news - page 2:P1,")
+        self.assertFalse(os.path.exists(os.path.join(self.root, "public", "tag", "post")))
+
+    def test_trail_and_url_helpers(self):
+        from ssglib import pagination
+        spec = pagination.Spec({"enabled": True, "per_page": 1, "trail": {"before": 1, "after": 1}}, {})
+        chunks = [[1], [2], [3], [4], [5]]
+        urls = ["/", "/page/2/", "/page/3/", "/page/4/", "/page/5/"]
+        ctx = pagination.build_contexts(spec, chunks, urls, [1, 2, 3, 4, 5], [None] * 5)
+        self.assertEqual([t["num"] for t in ctx[0][0]["page_trail"]], [1, 2, 3])
+        self.assertEqual([t["num"] for t in ctx[2][0]["page_trail"]], [2, 3, 4])
+        self.assertEqual([t["num"] for t in ctx[4][0]["page_trail"]], [3, 4, 5])
+        self.assertEqual(pagination.suffix_url("/blog/", "/page/:num/", 2), "/blog/page/2/")
+        self.assertEqual(pagination.suffix_url("/blog.html", "p:num.html", 3), "/p3.html")
+
+
+if __name__ == "__main__":
+    unittest.main()

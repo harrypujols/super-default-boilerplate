@@ -1,29 +1,216 @@
 # Super Default Boilerplate
 
-## Installation
+A boilerplate for new HTML / CSS / JS projects, built with a tiny local
+static site generator. **No npm, no `node_modules`, no third-party packages.**
+The tooling is plain Python 3 that uses only the standard library, and it
+lives in this repo under [`tools/`](tools/). You can read every line that runs.
 
-1. Clone the repository:
+## Requirements
 
-   ```sh
-   git clone https://github.com/harrypujols/super-default-boilerplate.git
-   cd super-default-boilerplate
-   ```
+- **Python 3.8+**
+- **Make** (optional, for convenience)
 
-2. Install dependencies:
-   ```sh
-   npm install
-   ```
+| OS      | Python                                                     | Make                                                    |
+| ------- | ---------------------------------------------------------- | ------------------------------------------------------- |
+| macOS   | included with Xcode Command Line Tools (`xcode-select --install`) | included with the same tools                     |
+| Linux   | preinstalled on most distros (`python3`)                   | preinstalled, or `build-essential` / `make`             |
+| Windows | [python.org](https://www.python.org/downloads/) or `winget install Python.Python.3.12` | `winget install GnuWin32.Make`, Git Bash, or WSL; or skip Make (see below) |
 
-## Updating
+Run `make check` to confirm Python is suitable.
 
-To update dependencies to their latest versions, run:
+## Usage
 
 ```sh
-npm update
+make start   # build, serve on http://localhost:8080, live-reload on change
+make build   # clean ./public and build the site
+make clean   # delete ./public
+make test    # run the tooling's unit tests
+make help    # list targets
 ```
 
-To update the boilerplate itself, pull the latest changes:
+`make start PORT=3000` picks another port. If the port is taken, the next free
+one is used.
+
+### Without Make
+
+Every target is a one-line call to the same script:
+
+```sh
+python3 tools/ssg.py build
+python3 tools/ssg.py serve --port 8080
+python3 tools/ssg.py clean
+```
+
+On Windows use `python` (or `py`) instead of `python3`.
+
+## Project layout
+
+```
+dev/                      source
+  _data/                  global data: *.json, *.yml, *.yaml  (global.yml -> {{ global.title }})
+  _templates/includes/    partials for {% include %} / {% render %}
+  _templates/layouts/     layouts, referenced with `layout: page` in front matter
+  assets/ css/ js/        copied to ./public unchanged
+  index.md                pages: .md, .html, .liquid
+public/                   build output (git-ignored)
+site.config.json          folders, passthrough copies, dev server port
+tools/ssg.py              command-line entry point
+tools/ssglib/             the generator (YAML, Liquid, Markdown, builder, server)
+tools/tests/              unit tests
+```
+
+## How pages are built
+
+The behaviour matches Eleventy, which this project used before. The current
+output is byte-for-byte identical.
+
+- **Front matter** is YAML between `---` lines at the top of a page.
+- **Data cascade**, lowest to highest priority: global data, layout front
+  matter, directory data (`blog/blog.json`, `blog/blog.11tydata.yml`),
+  template data (`post.11tydata.json`), page front matter.
+- **Templates**: `.md`, `.html` and `.liquid` go through Liquid first.
+  Markdown is then converted to HTML (CommonMark plus GFM tables and
+  strikethrough, raw HTML allowed).
+- **Layouts** wrap the page as `{{ content }}` and can have their own
+  `layout:` to chain.
+- **URLs**: `about.md` becomes `/about/index.html`, served at `/about/`.
+  Override with `permalink: /custom/path/` (Liquid allowed, e.g.
+  `/posts/{{ title | slugify }}/`), or set `permalink: false` to skip writing.
+- **Collections**: `tags: post` puts a page in `collections.post`. Every page
+  is in `collections.all`, sorted by `date`. Items expose `url`, `data`,
+  `date`, `fileSlug`, `inputPath` and `templateContent`.
+- **`page`** variable: `url`, `inputPath`, `outputPath`, `fileSlug`,
+  `filePathStem`, `date`.
+
+### Liquid support
+
+Output `{{ x | filter: arg }}` and tags `if/elsif/else`, `unless`,
+`case/when`, `for` (with `limit`, `offset`, `reversed`, ranges, `forloop`, and
+`else`), `break`, `continue`, `assign`, `capture`, `increment`, `decrement`,
+`cycle`, `comment`, `raw`, `include`, `render`, `echo` and `liquid`. Use
+`{{-` / `-%}` to trim whitespace.
+
+Filters: the standard Liquid set (`default`, `upcase`, `downcase`,
+`capitalize`, `append`, `prepend`, `replace`, `remove`, `split`, `join`,
+`size`, `first`, `last`, `sort`, `where`, `map`, `uniq`, `reverse`, `slice`,
+`truncate`, `truncatewords`, `escape`, `strip_html`, `date`, `plus`, `minus`,
+`times`, `divided_by`, `modulo`, `round`, and more). It also has Eleventy's
+`slugify`, `url` and `log`, plus `json`.
+
+Not supported: Nunjucks and JavaScript data files.
+
+## Pagination
+
+Add a `pagination` block to a page's front matter. It works the way
+Jekyll's [paginate-v2](https://github.com/sverrirs/jekyll-paginate-v2) does,
+and it also understands Eleventy's `data` / `size` / `alias` style.
+
+### Paginating a collection (Jekyll style)
+
+```liquid
+---
+title: Blog
+pagination:
+  collection: post        # a tag name, or "all"
+  per_page: 5
+---
+{% for post in paginator.posts %}
+  <h2><a href="{{ post.url }}">{{ post.title }}</a></h2>
+  {{ post.excerpt }}
+{% endfor %}
+
+{% if paginator.previous_page %}<a href="{{ paginator.previous_page_path }}">Newer</a>{% endif %}
+{% for p in paginator.page_trail %}
+  <a href="{{ p.path }}"{% if p.num == paginator.page %} aria-current="page"{% endif %}>{{ p.num }}</a>
+{% endfor %}
+{% if paginator.next_page %}<a href="{{ paginator.next_page_path }}">Older</a>{% endif %}
+```
+
+Page 1 keeps the template's own URL. Later pages add the pagination permalink
+to it, so `/blog/` is followed by `/blog/page/2/`, `/blog/page/3/` and so on.
+
+| Option                    | Default                | Meaning                                                    |
+| ------------------------- | ---------------------- | ---------------------------------------------------------- |
+| `collection`              | `all`                  | which collection (tag) to paginate                          |
+| `per_page` (or `size`)    | `10`                   | items per page                                              |
+| `permalink`               | `/page/:num/`          | URL of pages 2+, relative to the first page                 |
+| `title`                   | `:title - page :num`   | title of pages 2+ (`:title` is the original title)          |
+| `sort_field`              | `date`                 | any field, e.g. `title` or `data.order`                     |
+| `sort_reverse`            | `true`                 | newest first                                                |
+| `tag` / `tags`            |                        | only items with this tag (or all of these tags)             |
+| `category` / `categories` |                        | only items whose `category` / `categories` match            |
+| `where`                   |                        | field filters, e.g. `where: {draft: false}`                 |
+| `offset`, `limit`         |                        | skip the first N items / stop after N items                 |
+| `trail`                   | `{before: 2, after: 2}`| how many page links `paginator.page_trail` holds            |
+
+The defaults can be changed for the whole site in the `pagination` block of
+`site.config.json`.
+
+**`paginator`** has `page`, `per_page`, `posts` (also `items`),
+`total_posts`, `total_pages`, `previous_page`, `previous_page_path`,
+`next_page`, `next_page_path`, `first_page`, `first_page_path`, `last_page`,
+`last_page_path`, `page_trail` and `pages`. Each entry in `page_trail` and
+`pages` has `num`, `path` and `title`.
+
+Collection items can be read Jekyll style or Eleventy style: `post.title` and
+`post.data.title` both work. Items also have `post.excerpt`. That is the
+`excerpt` front matter value if there is one, otherwise the content before
+`<!--more-->`, otherwise the first paragraph.
+
+### Paginating any data (Eleventy style)
+
+```liquid
+---
+pagination:
+  data: products          # a dot path into the data cascade, e.g. global.products, or a list
+  size: 1
+  alias: product
+permalink: /products/{{ product.slug }}/
+---
+<h1>{{ product.name }}</h1>
+<a href="{{ pagination.href.next }}">Next</a>
+```
+
+When the page's `permalink` uses Liquid and no `pagination.permalink` is set,
+the permalink is rendered once for every page.
+
+The **`pagination`** object has `items`, `pageNumber` (starts at 0), `pages`,
+`hrefs`, `href.previous`, `href.next`, `href.first`, `href.last`, `size`
+and `alias`.
+
+More options:
+
+- `reverse: true` reverses the order.
+- `resolve: values` paginates a mapping's values instead of its keys.
+- `exclude: [...]` drops items.
+- `addAllPagesToCollections: true` puts every page in collections, not only
+  the first one.
+- `generatePageOnEmptyData: true` still writes a page when there is no data.
+
+`paginator` is set here too, so the same navigation markup works in both
+styles.
+
+### Tag and category pages (autopages)
+
+To generate a paginated listing for every tag and/or category, add them to
+`site.config.json`:
+
+```json
+"autopages": {
+  "tags":       { "layout": "tag", "permalink": "/tag/:tag/", "title": "Posts tagged :tag", "per_page": 10, "exclude": ["post"] },
+  "categories": { "layout": "category", "permalink": "/category/:cat/", "title": "Category :cat" }
+}
+```
+
+The layout (`dev/_templates/layouts/tag.liquid`) uses `paginator` just like
+the blog example above. In the `permalink`, `:tag` / `:cat` is replaced with
+the slugified name. `{{ tag }}` / `{{ category }}` holds the raw name. All
+categories are also available as `{{ categories.<name> }}`.
+
+## Updating
 
 ```sh
 git pull
 ```
+
+There are no dependencies to update.
