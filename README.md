@@ -150,9 +150,12 @@ Configure the production build in the `deploy` block of `site.config.json`:
     `<style>`, `<pre>` and `<textarea>` are left alone.
   - The `url` filter also adds the prefix (`{{ "/about/" | url }}`).
     `page.url` stays unprefixed, as in Eleventy.
-  - URLs inside CSS and JavaScript files are not rewritten. Code like
-    `fetch("/js/json/data.json")` should use a relative path or read the prefix
-    from the page.
+  - URLs inside CSS and JavaScript files are not rewritten. Use relative
+    URLs in CSS. In JS modules, resolve paths against the module itself, as
+    `dev/js/app/run.js` does:
+    `new URL("../json/data.json", import.meta.url)`. A plain relative
+    `fetch("js/...")` resolves against the page instead, so it breaks on
+    nested pages.
 - **`nojekyll`** writes an empty `docs/.nojekyll`, so GitHub Pages serves the
   files as they are. Without it, Pages runs Jekyll and drops anything whose
   name starts with `_`.
