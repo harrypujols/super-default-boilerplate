@@ -35,6 +35,7 @@ DEFAULT_CONFIG = {
     "passthrough": {},
     "ignore": [],
     "server": {"host": "localhost", "port": 8080},
+    "deploy": {"output": "docs", "pathPrefix": "/", "nojekyll": True, "keep": ["CNAME"]},
 }
 
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)(?:\r?\n)?^---[ \t]*(?:\r?\n|\Z)", re.S | re.M)
@@ -143,23 +144,87 @@ def _sort_key(item):
     return (d, item["inputPath"])
 
 
-def _url_from_path(target):
+def _url_from_path(target, allow_missing_extension=False, where=""):
+    """Map a permalink to (url, output path) using Eleventy's rules.
+
+    ``/about/`` -> /about/index.html, ``/feed.xml`` -> /feed.xml. A permalink with
+    no extension and no trailing slash (``/about``) is an error, as in Eleventy 3,
+    unless ``eleventyAllowMissingExtension: true`` is set.
+    """
     out = "/" + target.lstrip("/")
     if out.endswith("/"):
         out += "index.html"
-    elif not os.path.splitext(out)[1]:
-        out += "/index.html"
+    elif not os.path.splitext(out.rsplit("/", 1)[-1])[1] and not allow_missing_extension:
+        raise BuildError(
+            "%s: permalink %r has no file extension. Use %r for a folder URL, add an extension "
+            "such as %r, or set eleventyAllowMissingExtension: true" % (where or "page", target, out + "/", out + ".html"))
     url = out[: -len("index.html")] if out.endswith("/index.html") else out
     return url, out
 
 
+def _normalize_prefix(prefix):
+    prefix = "/" + str(prefix or "/").strip().strip("/")
+    return prefix if prefix == "/" else prefix + "/"
+
+
+_URL_ATTR = re.compile(
+    r"""(<[a-zA-Z][^>]*?\s(?:href|src|poster|action|formaction|cite|data|background)\s*=\s*)(["'])(/(?!/)[^"']*)\2""", re.S)
+_SRCSET_ATTR = re.compile(r"""(<[a-zA-Z][^>]*?\s(?:srcset|imagesrcset)\s*=\s*)(["'])([^"']*)\2""", re.S)
+_RAW_TEXT = re.compile(r"(<(script|style|textarea|pre)\b[^>]*>)(.*?)(</\2\s*>)", re.S | re.I)
+
+
+def apply_path_prefix(html_text, prefix):
+    """Prefix root-relative URLs in HTML attributes (like Eleventy's HTML base plugin).
+
+    ``href="/css/a.css"`` -> ``href="/repo/css/a.css"``. Full URLs (``https://``),
+    protocol-relative (``//cdn``), relative paths and ``#anchors`` are left alone,
+    as is anything inside <script>, <style>, <textarea> and <pre>.
+    """
+    prefix = _normalize_prefix(prefix)
+    if prefix == "/":
+        return html_text
+    base = prefix.rstrip("/")
+    stash = []
+
+    def hide(m):
+        stash.append(m.group(3))
+        return m.group(1) + "\x00RAW%d\x00" % (len(stash) - 1) + m.group(4)
+
+    def add(url):
+        return url if url.startswith(prefix) else base + url
+
+    def srcset(m):
+        parts = []
+        for candidate in m.group(3).split(","):
+            bits = candidate.strip().split(None, 1)
+            if bits and bits[0].startswith("/") and not bits[0].startswith("//"):
+                bits[0] = add(bits[0])
+            parts.append(" ".join(bits))
+        return m.group(1) + m.group(2) + ", ".join(parts) + m.group(2)
+
+    text = _RAW_TEXT.sub(hide, html_text)
+    text = _URL_ATTR.sub(lambda m: m.group(1) + m.group(2) + add(m.group(3)) + m.group(2), text)
+    text = _SRCSET_ATTR.sub(srcset, text)
+    return re.sub(r"\x00RAW(\d+)\x00", lambda m: stash[int(m.group(1))], text)
+
+
 class Site:
-    def __init__(self, config, log=print):
+    def __init__(self, config, log=print, mode="development"):
+        """``mode`` is "development" (builds to ``output``) or "production"
+        (builds to ``deploy.output`` and applies ``deploy.pathPrefix``)."""
+        if mode not in ("development", "production"):
+            raise BuildError("Unknown build mode %r" % mode)
         self.config = config
         self.log = log
+        self.mode = mode
         root = config["root"]
+        deploy = config.get("deploy", {})
         self.input = os.path.normpath(os.path.join(root, config["input"]))
-        self.output = os.path.normpath(os.path.join(root, config["output"]))
+        self.dev_output = os.path.normpath(os.path.join(root, config["output"]))
+        self.prod_output = os.path.normpath(os.path.join(root, deploy.get("output", "docs")))
+        self.output = self.prod_output if mode == "production" else self.dev_output
+        self.path_prefix = _normalize_prefix(deploy.get("pathPrefix", "/")) if mode == "production" else "/"
+        self.allow_missing_ext = bool(config.get("allowMissingExtensions", False))
         self.includes = os.path.normpath(os.path.join(self.input, config["includes"]))
         self.layouts = os.path.normpath(os.path.join(self.input, config["layouts"]))
         self.data_dir = os.path.normpath(os.path.join(self.input, config["data"]))
@@ -169,13 +234,16 @@ class Site:
             for src, dest in config.get("passthrough", {}).items()
         ]
         self.ignore = [os.path.normpath(os.path.join(root, p)) for p in config.get("ignore", [])]
-        if os.path.normcase(self.output) == os.path.normcase(self.input) or self.output in (root, os.path.dirname(root)):
+        unsafe = {os.path.normcase(p) for p in (self.input, root, os.path.dirname(root), os.path.join(root, "tools"))}
+        if os.path.normcase(self.output) in unsafe or os.path.normcase(self.input).startswith(os.path.normcase(self.output) + os.sep):
             raise BuildError("Refusing to build: output folder %r is not safe" % self.output)
+        if os.path.normcase(self.dev_output) == os.path.normcase(self.prod_output):
+            raise BuildError("deploy.output must differ from output (both are %r)" % self.output)
 
     # -- discovery -----------------------------------------------------------
     def _skip_dir(self, path):
         norm = os.path.normcase(path)
-        special = [self.includes, self.layouts, self.data_dir, self.output] + [s for s, _ in self.passthrough] + self.ignore
+        special = [self.includes, self.layouts, self.data_dir, self.dev_output, self.prod_output] + [s for s, _ in self.passthrough] + self.ignore
         if any(norm == os.path.normcase(p) for p in special):
             return True
         name = os.path.basename(path)
@@ -292,7 +360,8 @@ class Site:
             text = str(permalink)
             if "{" in text:
                 text = env.from_string(text, page.rel + " (permalink)").render(dict(page.data))
-            return _url_from_path(text.strip())
+            allow = bool(page.data.get("eleventyAllowMissingExtension", self.allow_missing_ext))
+            return _url_from_path(text.strip(), allow, page.rel)
         return _url_from_path(out)
 
     # -- build ----------------------------------------------------------------
@@ -310,7 +379,9 @@ class Site:
 
         gdata = self.global_data()
         env = liquid.Environment([self.includes])
-        env.add_filter("url", lambda v: liquid.to_str(v))
+        prefix = self.path_prefix
+        env.add_filter("url", lambda v: self.url_filter(v))
+        env.add_filter("htmlBaseUrl", lambda v, base=None: self.url_filter(v, base))
         env.add_filter("absolute_url", lambda v, base="": liquid.to_str(base).rstrip("/") + "/" + liquid.to_str(v).lstrip("/"))
         defaults = self.config.get("pagination", {})
 
@@ -353,7 +424,10 @@ class Site:
         env.globals = {
             "collections": collections,
             "categories": self.categories(collections),
-            "eleventy": {"generator": "ssg (Python)"},
+            "eleventy": {"generator": "ssg (Python)",
+                         "env": {"runMode": "serve" if dev_inject else "build"}},
+            "env": {"mode": self.mode, "production": self.mode == "production",
+                    "development": self.mode == "development", "pathPrefix": prefix},
         }
 
         # 6. render
@@ -371,16 +445,28 @@ class Site:
                 raise BuildError("Output conflict: %s and %s both write %s" % (targets[page.output_path], page.rel, page.output_path))
             targets[page.output_path] = page.rel
             html_out = self.render_page(page, env)
+            if prefix != "/" and page.output_path.endswith((".html", ".htm")):
+                html_out = apply_path_prefix(html_out, prefix)
             if dev_inject and page.output_path.endswith(".html"):
                 html_out = dev_inject(html_out)
             dest = os.path.join(self.output, *page.output_path.strip("/").split("/"))
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
-            with open(dest, "w", encoding="utf-8", newline="") as fh:
-                fh.write(html_out)
+            try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with open(dest, "w", encoding="utf-8", newline="") as fh:
+                    fh.write(html_out)
+            except (FileExistsError, NotADirectoryError, IsADirectoryError):
+                raise BuildError(
+                    "%s: cannot write %s because a file and a folder would share a name there "
+                    "(check permalinks without an extension)" % (page.rel, page.output_path))
             written.add(os.path.normcase(dest))
             count += 1
             self.log("  write %s  (from %s)" % (_to_posix(os.path.relpath(dest, self.config["root"])), page.rel))
 
+        if self.mode == "production" and self.config.get("deploy", {}).get("nojekyll", True):
+            # GitHub Pages runs Jekyll otherwise, which drops files and folders starting with "_"
+            marker = os.path.join(self.output, ".nojekyll")
+            open(marker, "w").close()
+            written.add(os.path.normcase(marker))
         if not clean:
             self.prune(written)
         return count, copied, time.time() - start
@@ -504,7 +590,7 @@ class Site:
                     url, out = None, None
                 else:
                     target = pagination.suffix_url(first_url, spec.suffix or spec.default_suffix, idx + 1)
-                    url, out = _url_from_path(target)
+                    url, out = _url_from_path(target, self.allow_missing_ext, page.rel + " (pagination.permalink)")
             else:
                 url, out = self.resolve_url(clone, env)
             clone.url, clone.output_path = url, out
@@ -648,12 +734,28 @@ class Site:
                 copied += 1
         return copied
 
+    def url_filter(self, value, base=None):
+        """Eleventy's ``url`` filter: prefix root-relative URLs with pathPrefix."""
+        url = liquid.to_str(value)
+        prefix = _normalize_prefix(base) if base else self.path_prefix
+        if prefix == "/" or not url.startswith("/") or url.startswith("//") or url.startswith(prefix):
+            return url
+        return prefix.rstrip("/") + url
+
+    def keep_paths(self):
+        """Top-level files in the production folder that a deploy never deletes (e.g. CNAME)."""
+        if self.mode != "production":
+            return set()
+        keep = self.config.get("deploy", {}).get("keep", [])
+        return {os.path.normcase(os.path.join(self.output, *str(k).strip("/").split("/"))) for k in keep}
+
     def prune(self, written):
         """Remove files in the output folder that this build did not produce."""
+        keep = self.keep_paths()
         for dirpath, dirnames, filenames in os.walk(self.output, topdown=False):
             for name in filenames:
                 full = os.path.join(dirpath, name)
-                if os.path.normcase(full) not in written:
+                if os.path.normcase(full) not in written and os.path.normcase(full) not in keep:
                     os.remove(full)
             if dirpath != self.output and not os.listdir(dirpath):
                 os.rmdir(dirpath)

@@ -22,7 +22,8 @@ Run `make check` to confirm Python is suitable.
 
 ```sh
 make start   # build, serve on http://localhost:8080, live-reload on change
-make build   # clean ./public and build the site
+make build   # clean ./public and build the site (development)
+make deploy  # production build into ./docs (PREFIX=/my-repo/ for a sub-path)
 make clean   # delete ./public
 make test    # run the tooling's unit tests
 make help    # list targets
@@ -37,6 +38,7 @@ Every target is a one-line call to the same script:
 
 ```sh
 python3 tools/ssg.py build
+python3 tools/ssg.py deploy --path-prefix /my-repo/
 python3 tools/ssg.py serve --port 8080
 python3 tools/ssg.py clean
 ```
@@ -52,8 +54,9 @@ dev/                      source
   _templates/layouts/     layouts, referenced with `layout: page` in front matter
   assets/ css/ js/        copied to ./public unchanged
   index.md                pages: .md, .html, .liquid
-public/                   build output (git-ignored)
-site.config.json          folders, passthrough copies, dev server port
+public/                   development build (git-ignored)
+docs/                     production build from `make deploy` (commit it for GitHub Pages)
+site.config.json          folders, passthrough copies, deploy settings, dev server port
 tools/ssg.py              command-line entry point
 tools/ssglib/             the generator (YAML, Liquid, Markdown, builder, server)
 tools/tests/              unit tests
@@ -73,9 +76,26 @@ output is byte-for-byte identical.
   strikethrough, raw HTML allowed).
 - **Layouts** wrap the page as `{{ content }}` and can have their own
   `layout:` to chain.
-- **URLs**: `about.md` becomes `/about/index.html`, served at `/about/`.
-  Override with `permalink: /custom/path/` (Liquid allowed, e.g.
-  `/posts/{{ title | slugify }}/`), or set `permalink: false` to skip writing.
+- **URLs** follow Eleventy's rules. A permalink is always relative to the
+  output folder, never to the page's own folder:
+
+  | Source / front matter                  | Output file                    | `page.url`        |
+  | -------------------------------------- | ------------------------------ | ----------------- |
+  | `about.md`                             | `about/index.html`             | `/about/`         |
+  | `blog/index.md`                        | `blog/index.html`              | `/blog/`          |
+  | `permalink: /custom/path/`             | `custom/path/index.html`       | `/custom/path/`   |
+  | `permalink: relative/dir/`             | `relative/dir/index.html`      | `/relative/dir/`  |
+  | `permalink: /about-us.html`            | `about-us.html`                | `/about-us.html`  |
+  | `permalink: /feed.xml`                 | `feed.xml`                     | `/feed.xml`       |
+  | `permalink: /resource/index.html`      | `resource/index.html`          | `/resource/`      |
+  | `permalink: /posts/{{ title \| slugify }}/` | `posts/hello-world/index.html` | `/posts/hello-world/` |
+  | `permalink: false`                     | not written (still in collections) | `false`       |
+  | `permalink: /resource`                 | **error**: no file extension   |                   |
+
+  As in Eleventy 3, a permalink with no extension and no trailing slash stops
+  the build. Add `eleventyAllowMissingExtension: true` to the front matter to
+  write such a file anyway, or set `"allowMissingExtensions": true` in
+  `site.config.json` to allow it everywhere.
 - **Collections**: `tags: post` puts a page in `collections.post`. Every page
   is in `collections.all`, sorted by `date`. Items expose `url`, `data`,
   `date`, `fileSlug`, `inputPath` and `templateContent`.
@@ -98,6 +118,54 @@ Filters: the standard Liquid set (`default`, `upcase`, `downcase`,
 `slugify`, `url` and `log`, plus `json`.
 
 Not supported: Nunjucks and JavaScript data files.
+
+## Development vs. production
+
+| Command       | Output    | Mode          | Notes                                                    |
+| ------------- | --------- | ------------- | -------------------------------------------------------- |
+| `make start`  | `public/` | development   | live reload injected                                     |
+| `make build`  | `public/` | development   | wiped and rebuilt each time                              |
+| `make deploy` | `docs/`   | production    | `pathPrefix` applied, `.nojekyll` added, `CNAME` kept     |
+
+Configure the production build in the `deploy` block of `site.config.json`:
+
+```json
+"deploy": {
+  "output": "docs",
+  "pathPrefix": "/",
+  "nojekyll": true,
+  "keep": ["CNAME"]
+}
+```
+
+- **`pathPrefix`**: set this when the site is served from a sub-path, such
+  as a GitHub Pages project site at `https://user.github.io/my-repo/`. Use
+  `"/my-repo/"`, or pass it once with `make deploy PREFIX=/my-repo/`.
+  - Files are written to the same places as in development. Only URLs change,
+    the same way Eleventy's HTML base plugin works.
+  - Root-relative URLs in HTML attributes (`href`, `src`, `srcset`, `action`,
+    `poster`, ...) get the prefix, so `/css/styles.css` becomes
+    `/my-repo/css/styles.css`.
+  - Full URLs, `//cdn` links, relative paths, and anything inside `<script>`,
+    `<style>`, `<pre>` and `<textarea>` are left alone.
+  - The `url` filter also adds the prefix (`{{ "/about/" | url }}`).
+    `page.url` stays unprefixed, as in Eleventy.
+  - URLs inside CSS and JavaScript files are not rewritten. Code like
+    `fetch("/js/json/data.json")` should use a relative path or read the prefix
+    from the page.
+- **`nojekyll`** writes an empty `docs/.nojekyll`, so GitHub Pages serves the
+  files as they are. Without it, Pages runs Jekyll and drops anything whose
+  name starts with `_`.
+- **`keep`** lists files in `docs/` that a deploy never deletes, such as the
+  `CNAME` file for a custom domain. Everything else in `docs/` that the build
+  did not produce is removed.
+
+Templates can check the mode:
+`{% if env.production %}<script src="/analytics.js"></script>{% endif %}`.
+`env` has `mode`, `production`, `development` and `pathPrefix`.
+
+To publish with GitHub Pages: run `make deploy`, commit `docs/`, then in the
+repository settings choose **Pages > Deploy from a branch > `main` / `/docs`**.
 
 ## Pagination
 

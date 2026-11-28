@@ -207,5 +207,88 @@ class PaginationTests(unittest.TestCase):
         self.assertEqual(pagination.suffix_url("/blog.html", "p:num.html", 3), "/p3.html")
 
 
+class PermalinkAndDeployTests(unittest.TestCase):
+    """Output placement follows Eleventy 3's permalink rules."""
+
+    CASES = [
+        # (source, front matter, expected output file, expected page.url)
+        ("index.md", "", "index.html", "/"),
+        ("about.md", "", "about/index.html", "/about/"),
+        ("blog/index.md", "", "blog/index.html", "/blog/"),
+        ("blog/post.md", "", "blog/post/index.html", "/blog/post/"),
+        ("trailing.md", "permalink: /custom/path/", "custom/path/index.html", "/custom/path/"),
+        ("explicit.md", "permalink: /about-us.html", "about-us.html", "/about-us.html"),
+        ("feed.md", "permalink: /feed.xml", "feed.xml", "/feed.xml"),
+        ("noslash.md", "permalink: relative/dir/", "relative/dir/index.html", "/relative/dir/"),
+        ("blog/deep/nested.md", "permalink: /top-level/", "top-level/index.html", "/top-level/"),
+        ("withindex.md", "permalink: /resource/index.html", "resource/index.html", "/resource/"),
+        ("templated.md", "title: Hello World\npermalink: /posts/{{ title | slugify }}/", "posts/hello-world/index.html", "/posts/hello-world/"),
+        ("bare.md", "permalink: /raw\neleventyAllowMissingExtension: true", "raw", "/raw"),
+    ]
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.write("site.config.json", '{"deploy": {"output": "docs", "pathPrefix": "/repo/"}}')
+        self.write("dev/_templates/layouts/page.liquid",
+                   '<link href="/css/a.css"><a href="{{ page.url }}">x</a><a href="https://e.com/">e</a>'
+                   '<img srcset="/a.png 1x, /b.png 2x"><script>var u = "/raw";</script>{{ content }}')
+        for src, front, _, _ in self.CASES:
+            self.write("dev/" + src, "---\nlayout: page\n%s\n---\n{{ page.url }}|{{ '/x/' | url }}\n" % front)
+        self.write("dev/hidden.md", "---\npermalink: false\n---\nx\n")
+
+    def tearDown(self):
+        shutil.rmtree(self.root)
+
+    def write(self, rel, text):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(text)
+
+    def read(self, rel):
+        with open(os.path.join(self.root, *rel.split("/")), encoding="utf-8") as fh:
+            return fh.read()
+
+    def build(self, mode="development"):
+        s = site.Site(site.load_config(self.root), log=lambda *a: None, mode=mode)
+        s.build(clean=(mode == "development"))
+        return s
+
+    def files(self, folder):
+        found = set()
+        for dirpath, _, names in os.walk(os.path.join(self.root, folder)):
+            for n in names:
+                found.add(os.path.relpath(os.path.join(dirpath, n), os.path.join(self.root, folder)).replace(os.sep, "/"))
+        return found
+
+    def test_output_placement(self):
+        self.build()
+        for src, _, out, url in self.CASES:
+            self.assertIn(">%s|/x/" % url, self.read("public/" + out), src)
+        self.assertEqual(self.files("public"), {c[2] for c in self.CASES})
+
+    def test_missing_extension_is_an_error(self):
+        self.write("dev/bad.md", "---\npermalink: /about-bare\n---\nx\n")
+        with self.assertRaises(site.BuildError) as cm:
+            self.build()
+        self.assertIn("no file extension", str(cm.exception))
+
+    def test_deploy_builds_docs_with_prefix(self):
+        self.build()
+        self.write("docs/CNAME", "example.com")
+        self.write("docs/stale/old.html", "old")
+        self.build("production")
+        # same layout as development, plus .nojekyll and the kept CNAME; stale files removed
+        self.assertEqual(self.files("docs"), self.files("public") | {".nojekyll", "CNAME"})
+        html = self.read("docs/custom/path/index.html")
+        self.assertIn('<link href="/repo/css/a.css">', html)
+        self.assertIn('<a href="/repo/custom/path/">', html)
+        self.assertIn('<a href="https://e.com/">', html)
+        self.assertIn('srcset="/repo/a.png 1x, /repo/b.png 2x"', html)
+        self.assertIn('var u = "/raw";', html)          # scripts untouched
+        self.assertIn("/custom/path/|/repo/x/", html)     # page.url unprefixed, url filter prefixed
+        self.assertNotIn("/repo/", self.read("public/custom/path/index.html"))
+
+
 if __name__ == "__main__":
     unittest.main()
