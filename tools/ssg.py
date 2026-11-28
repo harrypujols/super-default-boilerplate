@@ -3,6 +3,7 @@
 
 Usage:
     python3 tools/ssg.py build   [--config FILE] [--quiet]
+    python3 tools/ssg.py deploy  [--config FILE] [--quiet] [--path-prefix /repo/]
     python3 tools/ssg.py serve   [--config FILE] [--port N] [--host H] [--verbose]
     python3 tools/ssg.py clean   [--config FILE]
 
@@ -29,6 +30,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command")
     b = sub.add_parser("build", help="clean the output folder and build the site")
     b.add_argument("--quiet", "-q", action="store_true", help="only print the summary")
+    d = sub.add_parser("deploy", help="production build into the deploy folder (default: docs)")
+    d.add_argument("--quiet", "-q", action="store_true", help="only print the summary")
+    d.add_argument("--path-prefix", help="URL prefix for the hosted site, e.g. /my-repo/ (default from config)")
     s = sub.add_parser("serve", help="build, serve with live reload, rebuild on change")
     s.add_argument("--port", "-p", type=int, help="port (default from config, 8080)")
     s.add_argument("--host", help="host (default from config, localhost)")
@@ -46,9 +50,11 @@ def main(argv=None):
         root = os.path.dirname(config_path)
     os.chdir(root)
 
-    def make_site(log=print):
+    def make_site(log=print, mode="development", path_prefix=None):
         config = sitelib.load_config(root, config_path)
-        return sitelib.Site(config, log=log)
+        if path_prefix is not None:
+            config.setdefault("deploy", {})["pathPrefix"] = path_prefix
+        return sitelib.Site(config, log=log, mode=mode)
 
     try:
         if args.command == "clean":
@@ -62,6 +68,15 @@ def main(argv=None):
             pages, copied, secs = site.build(clean=True)
             print("[ssg] built %d page(s), copied %d file(s) to %s in %.2fs"
                   % (pages, copied, os.path.relpath(site.output), secs))
+            return 0
+
+        if args.command == "deploy":
+            site = make_site(log=(lambda *a: None) if args.quiet else print, mode="production",
+                             path_prefix=args.path_prefix)
+            # prune instead of wiping, so files listed in deploy.keep (e.g. CNAME) survive
+            pages, copied, secs = site.build(clean=False)
+            print("[ssg] deployed %d page(s), copied %d file(s) to %s in %.2fs (production, pathPrefix %s)"
+                  % (pages, copied, os.path.relpath(site.output), secs, site.path_prefix))
             return 0
 
         if args.command == "serve":
