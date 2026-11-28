@@ -6,6 +6,7 @@ Usage:
     python3 tools/ssg.py deploy  [--config FILE] [--quiet] [--path-prefix /repo/]
     python3 tools/ssg.py serve   [--config FILE] [--port N] [--host H] [--verbose]
     python3 tools/ssg.py clean   [--config FILE]
+    python3 tools/ssg.py scripts [--config FILE] [--check]
 
 Settings live in site.config.json at the project root.
 """
@@ -25,6 +26,10 @@ from ssglib import site as sitelib  # noqa: E402
 
 
 def main(argv=None):
+    # show progress immediately even when output is piped or logged (e.g. `make start | tee`)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
     parser = argparse.ArgumentParser(prog="ssg", description="Build and serve the site.")
     parser.add_argument("--config", help="path to the config file (default: site.config.json)")
     sub = parser.add_subparsers(dest="command")
@@ -38,6 +43,8 @@ def main(argv=None):
     s.add_argument("--host", help="host (default from config, localhost)")
     s.add_argument("--verbose", "-v", action="store_true", help="log requests and tracebacks")
     sub.add_parser("clean", help="delete the output folder")
+    sc = sub.add_parser("scripts", help="update the imports in the JS entry file (works even when scripts.auto is off)")
+    sc.add_argument("--check", action="store_true", help="only report; exit 1 if the file is out of date")
     args = parser.parse_args(argv)
 
     if not args.command:
@@ -62,6 +69,13 @@ def main(argv=None):
             removed = site.clean()
             print("[ssg] removed %s" % os.path.relpath(site.output) if removed else "[ssg] nothing to clean")
             return 0
+
+        if args.command == "scripts":
+            site = make_site()
+            changed = site.sync_scripts(force=True, check=args.check)
+            if not changed:
+                print("[ssg] %s is up to date" % sitelib.scripts.settings(site.config)["entry"])
+            return 1 if (changed and args.check) else 0
 
         if args.command == "build":
             site = make_site(log=(lambda *a: None) if args.quiet else print)

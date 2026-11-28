@@ -23,7 +23,7 @@ import re
 import shutil
 import time
 
-from . import liquid, markdown, pagination, yamlish
+from . import liquid, markdown, pagination, scripts, yamlish
 
 DEFAULT_CONFIG = {
     "input": "dev",
@@ -375,6 +375,7 @@ class Site:
             shutil.rmtree(self.output)
         os.makedirs(self.output, exist_ok=True)
 
+        self.sync_scripts()
         copied = self.copy_passthrough(written)
 
         gdata = self.global_data()
@@ -733,6 +734,29 @@ class Site:
                 shutil.copy2(s, d)
                 copied += 1
         return copied
+
+    def sync_scripts(self, force=False, check=False):
+        """Regenerate the import/register regions of the JS entry file.
+
+        Runs on every build when ``scripts.auto`` is true; ``force`` runs it
+        even when auto is off (the ``scripts`` command). Returns True if the
+        file is (or, with ``check``, would be) changed.
+        """
+        cfg = scripts.settings(self.config)
+        if not (cfg.get("auto") or force):
+            return False
+        try:
+            changed, added, removed, unmatched, entry = scripts.sync(self.config["root"], self.config, write=not check)
+        except scripts.ScriptsError as e:
+            raise BuildError(str(e))
+        rel = _to_posix(os.path.relpath(entry, self.config["root"]))
+        for f in unmatched:
+            print("[ssg] warn  %s is not in any scripts group, so it is not registered "
+                  "(add a pattern to scripts.groups or scripts.exclude)" % f)
+        if changed:
+            detail = ", ".join(["+ " + a for a in added] + ["- " + r for r in removed]) or "regenerated"
+            print("[ssg] %s %s  (%s)" % ("outdated" if check else "update", rel, detail))
+        return changed
 
     def url_filter(self, value, base=None):
         """Eleventy's ``url`` filter: prefix root-relative URLs with pathPrefix."""

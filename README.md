@@ -25,6 +25,7 @@ make start   # build, serve on http://localhost:8080, live-reload on change
 make build   # clean ./public and build the site (development)
 make deploy  # production build into ./docs (PREFIX=/my-repo/ for a sub-path)
 make clean   # delete ./public
+make scripts # update the imports in dev/js/scripts.js now (works with auto off too)
 make test    # run the tooling's unit tests
 make help    # list targets
 ```
@@ -41,6 +42,7 @@ python3 tools/ssg.py build
 python3 tools/ssg.py deploy --path-prefix /my-repo/
 python3 tools/ssg.py serve --port 8080
 python3 tools/ssg.py clean
+python3 tools/ssg.py scripts [--check]
 ```
 
 On Windows use `python` (or `py`) instead of `python3`.
@@ -58,7 +60,7 @@ public/                   development build (git-ignored)
 docs/                     production build from `make deploy` (commit it for GitHub Pages)
 site.config.json          folders, passthrough copies, deploy settings, dev server port
 tools/ssg.py              command-line entry point
-tools/ssglib/             the generator (YAML, Liquid, Markdown, builder, server)
+tools/ssglib/             the generator (YAML, Liquid, Markdown, builder, server, scripts.js sync)
 tools/tests/              unit tests
 ```
 
@@ -169,6 +171,75 @@ Templates can check the mode:
 
 To publish with GitHub Pages: run `make deploy`, commit `docs/`, then in the
 repository settings choose **Pages > Deploy from a branch > `main` / `/docs`**.
+
+## JavaScript entry file (scripts.js)
+
+`dev/js/scripts.js` imports every module in the js folders and registers it
+on `APP`. When you add or remove a `.js` file, the build updates the imports
+and the `APP.*` lists for you. This happens on `make build`, `make deploy`,
+and live while `make start` is running.
+
+The tool only rewrites the text between two pairs of marker comments. The
+rest of the file is yours to edit:
+
+```js
+// ssg:imports:begin
+import breakpoint from "./directives/breakpoint.js";
+// ...
+// ssg:imports:end
+
+((window, APP) => {
+  // ssg:register:begin
+  APP.directives = { breakpoint, /* ... */ };
+  // ...
+  // ssg:register:end
+
+  APP.start.run(APP);   // hand-written, never touched
+})(window, FRAMEWORK, undefined);
+```
+
+**Which group a file joins** is set in `site.config.json`. Paths are
+relative to `dev/js/`:
+
+```json
+"scripts": {
+  "auto": true,
+  "entry": "dev/js/scripts.js",
+  "groups": {
+    "directives": ["app/components.js", "directives/**/*.js"],
+    "components": ["components/**/*.js"],
+    "start":      ["app/**/*.js"]
+  },
+  "exclude": []
+}
+```
+
+- Each group becomes `APP.<group>`. A file joins the first group whose
+  pattern matches it. Exact paths beat globs, which is why
+  `app/components.js` is a directive while the rest of `app/` goes to
+  `APP.start`.
+- Within a group, files named exactly come first in the order listed, then
+  glob matches in alphabetical order.
+- `**` matches subfolders, so `components/forms/input.js` is registered as
+  `APP.components.input`.
+- **Names** come from the file name in camelCase: `scroll-spy.js` becomes
+  `scrollSpy`. For components this is also the `data-js` value that activates
+  them (`data-js="scrollSpy"`).
+- If the same name appears in two groups, the imports get the group as a
+  prefix (`import componentsBreakpoint ...`) and are registered as
+  `breakpoint: componentsBreakpoint`. Two files with the same name in one
+  group stop the build with an error.
+- A `.js` file that no group covers, such as a new `utils/` folder, is not
+  registered. The build prints a warning naming it. Add a group for it, or
+  add it to `exclude` (e.g. `"**/*.test.js"`) to silence the warning.
+- Files in `json/` and other non-JS files are ignored.
+
+**To manage scripts.js by hand**, set `"auto": false`. Builds then leave
+the file alone, and the markers become optional. While auto is off:
+
+- `make scripts` still updates the file once, on demand.
+- `python3 tools/ssg.py scripts --check` only reports whether the file is out
+  of date, exiting 1 if so, which is handy in CI.
 
 ## Pagination
 
