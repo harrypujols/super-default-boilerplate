@@ -1,9 +1,9 @@
 {
   "input": "dev",
   "output": "public",
-  "includes": "_templates/includes",
-  "layouts": "_templates/layouts",
-  "data": "_data",
+  "includes": "templates/includes",
+  "layouts": "templates/layouts",
+  "data": "data",
   "templateFormats": ["liquid", "html", "md"],
   "passthrough": {
     "dev/assets": "assets",
