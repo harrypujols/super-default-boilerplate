@@ -58,6 +58,15 @@ class LiquidTests(unittest.TestCase):
         self.assertEqual(self.render("{{ 10 | divided_by: 4 }} {{ 10.0 | divided_by: 4 }}"), "2 2.5")
         self.assertEqual(self.render("{{ '2024-01-05' | date: '%B %-d, %Y' }}"), "January 5, 2024")
 
+    def test_jekyll_date_filters(self):
+        d = datetime.datetime(2024, 1, 5, 9, 3, 7, tzinfo=datetime.timezone.utc)
+        self.assertEqual(self.render("{{ d | date_to_rfc822 }}", d=d), "Fri, 05 Jan 2024 09:03:07 +0000")
+        self.assertEqual(self.render("{{ d | date_to_xmlschema }}", d=d), "2024-01-05T09:03:07+00:00")
+        self.assertEqual(self.render("{{ d | date_to_string }}", d=d), "5 Jan 2024")
+        self.assertEqual(self.render("{{ d | date_to_long_string }}", d=d), "5 January 2024")
+        self.assertRegex(self.render("{{ 'now' | date_to_rfc822 }}"), r"^\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d [+-]\d{4}$")
+        self.assertEqual(self.render("{{ 'a&b' | xml_escape }}"), "a&amp;b")
+
     def test_control_flow(self):
         src = "{% for x in xs %}{% if x > 1 and x < 4 %}{{ x }}{% elsif x == 4 %}!{% endif %}{% endfor %}"
         self.assertEqual(self.render(src, xs=[1, 2, 3, 4]), "23!")
@@ -139,6 +148,45 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(self.read("public/about/index.html"), "<title>About</title><p>About /about/</p>\n")
         self.assertEqual(self.read("public/static/a.txt"), "static")
         self.assertFalse(os.path.exists(os.path.join(self.root, "public", "skip")))
+
+    def test_git_created_date(self):
+        import subprocess
+        self.write("dev/post.md", "---\ndate: git Created\n---\n{{ page.date | date: '%Y-%m-%d' }}\n")
+        env = dict(os.environ, GIT_AUTHOR_DATE="2020-03-04T12:00:00", GIT_COMMITTER_DATE="2020-03-04T12:00:00")
+        try:
+            for cmd in (["init", "-q"], ["add", "dev/post.md"],
+                        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+                subprocess.run(["git"] + cmd, cwd=self.root, env=env, check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("git not available")
+        s = site.Site(site.load_config(self.root), log=lambda *a: None)
+        s.build()
+        self.assertEqual(self.read("public/post/index.html"), "<p>2020-03-04</p>\n")
+
+    def test_underscore_hidden_in_production_only(self):
+        self.write("dev/_draft.md", "---\ntags: nav\n---\ndraft\n")
+        self.write("dev/_wip/page.md", "wip\n")
+        self.write("dev/list.md", "{% for p in collections.nav %}{{ p.url }} {% endfor %}\n")
+        self.write("dev/static/_notes.txt", "n")
+        self.write("dev/static/_private/a.txt", "p")
+        hidden = ["_draft/index.html", "_wip/page/index.html", "static/_notes.txt", "static/_private/a.txt"]
+
+        def exists(out, rel):
+            return os.path.exists(os.path.join(self.root, out, *rel.split("/")))
+
+        site.Site(site.load_config(self.root), log=lambda *a: None).build()
+        self.assertTrue(all(exists("public", h) for h in hidden))
+        self.assertEqual(sorted(self.read("public/list/index.html")[3:-5].split()), ["/_draft/", "/about/"])
+
+        site.Site(site.load_config(self.root), log=lambda *a: None, mode="production").build()
+        self.assertFalse(any(exists("docs", h) for h in hidden))
+        self.assertTrue(exists("docs", "static/a.txt"))
+        # hidden pages are left out of collections too, so nothing links to them
+        self.assertEqual(self.read("docs/list/index.html"), "<p>/about/</p>\n")
+
+        self.write("site.config.json", '{"passthrough": {"dev/static": "static"}, "deploy": {"hideUnderscore": false}}')
+        site.Site(site.load_config(self.root), log=lambda *a: None, mode="production").build()
+        self.assertTrue(all(exists("docs", h) for h in hidden))
 
     def test_prune_removes_stale_files(self):
         s = site.Site(site.load_config(self.root), log=lambda *a: None)
@@ -367,6 +415,17 @@ class ScriptsTests(unittest.TestCase):
         with self.assertRaises(scripts.ScriptsError) as cm:
             scripts.sync(self.root, cfg)
         self.assertIn("markers", str(cm.exception))
+
+    def test_underscore_files_not_imported(self):
+        self.write("dev/js/components/_wip.js", "export default 1;\n")
+        self.write("dev/js/_lab/thing.js", "export default 1;\n")
+        _, _, _, unmatched, _ = scripts.sync(self.root, self.config)
+        self.assertEqual(unmatched, [])
+        self.assertNotIn("wip", self.entry())
+        self.assertNotIn("_lab", self.entry())
+        cfg = {"root": self.root, "deploy": {"hideUnderscore": False}}
+        _, added, _, _, _ = scripts.sync(self.root, cfg)
+        self.assertEqual(added, ["./components/_wip.js"])
 
     def test_auto_off_leaves_file_alone_on_build(self):
         self.write("dev/index.md", "# Hi\n")

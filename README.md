@@ -127,7 +127,7 @@ Not supported: Nunjucks and JavaScript data files.
 | ------------- | --------- | ------------- | -------------------------------------------------------- |
 | `make start`  | `public/` | development   | live reload injected                                     |
 | `make build`  | `public/` | development   | wiped and rebuilt each time                              |
-| `make deploy` | `docs/`   | production    | `pathPrefix` applied, `.nojekyll` added, `CNAME` kept     |
+| `make deploy` | `docs/`   | production    | `pathPrefix` applied, `_` files left out, `.nojekyll` added, `CNAME` kept |
 
 Configure the production build in the `deploy` block of `site.config.json`:
 
@@ -136,7 +136,8 @@ Configure the production build in the `deploy` block of `site.config.json`:
   "output": "docs",
   "pathPrefix": "/",
   "nojekyll": true,
-  "keep": ["CNAME"]
+  "keep": ["CNAME"],
+  "hideUnderscore": true
 }
 ```
 
@@ -161,6 +162,23 @@ Configure the production build in the `deploy` block of `site.config.json`:
 - **`nojekyll`** writes an empty `docs/.nojekyll`, so GitHub Pages serves the
   files as they are. Without it, Pages runs Jekyll and drops anything whose
   name starts with `_`.
+- **`hideUnderscore`** (on by default) leaves anything whose name starts
+  with `_` out of production, like Jekyll does. Use it for drafts and
+  work in progress: `dev/_draft.md`, `dev/_wip/page.md`,
+  `dev/assets/_mockup.png`. They are still built by `make build` and
+  `make start`.
+  - It applies to the page or file's own name and to every folder above it,
+    inside `dev/` and inside each passthrough folder.
+  - A hidden page is left out of collections too, so blog lists and feeds
+    don't link to it.
+  - `scripts.js` never imports `_` files (see below), since they would be
+    missing in production.
+  - Nothing checks references. If a page links to `/_draft/`, or a CSS file
+    imports `_partial.css`, that link breaks in production. Don't use `_` for
+    files that production needs.
+  - The data, layouts and includes folders (`_data`, `_templates`) are not
+    affected.
+  - Set it to `false` to publish everything.
 - **`keep`** lists files in `docs/` that a deploy never deletes, such as the
   `CNAME` file for a custom domain. Everything else in `docs/` that the build
   did not produce is removed.
@@ -233,6 +251,9 @@ relative to `dev/js/`:
   registered. The build prints a warning naming it. Add a group for it, or
   add it to `exclude` (e.g. `"**/*.test.js"`) to silence the warning.
 - Files in `json/` and other non-JS files are ignored.
+- Files and folders starting with `_` (`_wip.js`, `_lab/`) are not imported,
+  because a production build leaves them out. Set `deploy.hideUnderscore` to
+  `false` to import them.
 
 **To manage scripts.js by hand**, set `"auto": false`. Builds then leave
 the file alone, and the markers become optional. While auto is off:
