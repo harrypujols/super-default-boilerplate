@@ -58,6 +58,15 @@ class LiquidTests(unittest.TestCase):
         self.assertEqual(self.render("{{ 10 | divided_by: 4 }} {{ 10.0 | divided_by: 4 }}"), "2 2.5")
         self.assertEqual(self.render("{{ '2024-01-05' | date: '%B %-d, %Y' }}"), "January 5, 2024")
 
+    def test_jekyll_date_filters(self):
+        d = datetime.datetime(2024, 1, 5, 9, 3, 7, tzinfo=datetime.timezone.utc)
+        self.assertEqual(self.render("{{ d | date_to_rfc822 }}", d=d), "Fri, 05 Jan 2024 09:03:07 +0000")
+        self.assertEqual(self.render("{{ d | date_to_xmlschema }}", d=d), "2024-01-05T09:03:07+00:00")
+        self.assertEqual(self.render("{{ d | date_to_string }}", d=d), "5 Jan 2024")
+        self.assertEqual(self.render("{{ d | date_to_long_string }}", d=d), "5 January 2024")
+        self.assertRegex(self.render("{{ 'now' | date_to_rfc822 }}"), r"^\w{3}, \d\d \w{3} \d{4} \d\d:\d\d:\d\d [+-]\d{4}$")
+        self.assertEqual(self.render("{{ 'a&b' | xml_escape }}"), "a&amp;b")
+
     def test_control_flow(self):
         src = "{% for x in xs %}{% if x > 1 and x < 4 %}{{ x }}{% elsif x == 4 %}!{% endif %}{% endfor %}"
         self.assertEqual(self.render(src, xs=[1, 2, 3, 4]), "23!")
@@ -139,6 +148,20 @@ class SiteTests(unittest.TestCase):
         self.assertEqual(self.read("public/about/index.html"), "<title>About</title><p>About /about/</p>\n")
         self.assertEqual(self.read("public/static/a.txt"), "static")
         self.assertFalse(os.path.exists(os.path.join(self.root, "public", "skip")))
+
+    def test_git_created_date(self):
+        import subprocess
+        self.write("dev/post.md", "---\ndate: git Created\n---\n{{ page.date | date: '%Y-%m-%d' }}\n")
+        env = dict(os.environ, GIT_AUTHOR_DATE="2020-03-04T12:00:00", GIT_COMMITTER_DATE="2020-03-04T12:00:00")
+        try:
+            for cmd in (["init", "-q"], ["add", "dev/post.md"],
+                        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"]):
+                subprocess.run(["git"] + cmd, cwd=self.root, env=env, check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("git not available")
+        s = site.Site(site.load_config(self.root), log=lambda *a: None)
+        s.build()
+        self.assertEqual(self.read("public/post/index.html"), "<p>2020-03-04</p>\n")
 
     def test_prune_removes_stale_files(self):
         s = site.Site(site.load_config(self.root), log=lambda *a: None)

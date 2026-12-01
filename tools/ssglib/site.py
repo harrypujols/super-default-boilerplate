@@ -20,6 +20,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import shutil
 import time
 
@@ -37,6 +38,24 @@ DEFAULT_CONFIG = {
     "server": {"host": "localhost", "port": 8080},
     "deploy": {"output": "docs", "pathPrefix": "/", "nojekyll": True, "keep": ["CNAME"]},
 }
+
+def _git_date(path, created):
+    """Date of the first (created) or last commit touching ``path``, like Eleventy.
+
+    Returns None when git is missing or the file is not committed yet, so the
+    caller falls back to the file system date.
+    """
+    args = ["git", "log", "--format=%at"]
+    args += ["--diff-filter=A", "--follow"] if created else ["-1"]
+    try:
+        out = subprocess.run(args + ["--", os.path.basename(path)], cwd=os.path.dirname(path) or ".",
+                             capture_output=True, text=True, check=True).stdout.split()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    if not out:
+        return None
+    return datetime.datetime.fromtimestamp(int(out[-1] if created else out[0]))
+
 
 _FRONT_MATTER = re.compile(r"\A---[ \t]*\r?\n(.*?)(?:\r?\n)?^---[ \t]*(?:\r?\n|\Z)", re.S | re.M)
 DATA_EXTS = (".json", ".yml", ".yaml")
@@ -490,6 +509,8 @@ class Site:
         date = data.get("date")
         if isinstance(date, str) and date not in ("Created", "Last Modified", "git Created", "git Last Modified"):
             date = liquid.to_date(date) or date
+        if date in ("git Created", "git Last Modified"):
+            date = _git_date(page.path, created=(date == "git Created")) or date
         if not isinstance(date, (datetime.date, datetime.datetime)):
             stat = os.stat(page.path)
             ts = stat.st_mtime if date in ("Last Modified", "git Last Modified") else getattr(stat, "st_birthtime", stat.st_mtime)

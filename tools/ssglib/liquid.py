@@ -942,6 +942,28 @@ def _f_date(v, fmt=None):
     return d.strftime(fmt)
 
 
+def _aware(d):
+    """Attach the local time zone to a naive datetime so %z prints an offset."""
+    return d if d.tzinfo else d.astimezone()
+
+
+def _date_filter(fmt, ordinal=False):
+    """Jekyll / LiquidJS date shortcuts: date_to_rfc822, date_to_xmlschema, ..."""
+    def f(v, *args):
+        d = to_date(v)
+        if d is None:
+            return v
+        d = _aware(d)
+        if fmt == "xmlschema":
+            return d.isoformat(timespec="seconds")
+        out = d.strftime(fmt)
+        return out.replace("{day}", str(d.day))
+    return f
+
+
+_XML_ESCAPE = lambda v: html.escape(to_str(v), quote=True).replace("&#x27;", "&#39;")
+
+
 def _slugify(v):
     s = to_str(v)
     try:
@@ -1094,6 +1116,14 @@ FILTERS = {
     # misc
     "default": _f_default,
     "date": _f_date,
+    "date_to_rfc822": _date_filter("%a, %d %b %Y %H:%M:%S %z"),
+    "date_to_xmlschema": _date_filter("xmlschema"),
+    "date_to_string": _date_filter("{day} %b %Y"),
+    "date_to_long_string": _date_filter("{day} %B %Y"),
+    "xml_escape": _XML_ESCAPE,
+    "cgi_escape": lambda v: urllib.parse.quote_plus(to_str(v)),
+    "uri_escape": lambda v: urllib.parse.quote(to_str(v), safe="/:?#[]@!$&'()*+,;=%"),
+    "number_of_words": lambda v: len(to_str(v).split()),
     "json": _f_json,
     "jsonify": _f_json,
     "log": _f_log,
