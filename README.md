@@ -51,9 +51,9 @@ On Windows use `python` (or `py`) instead of `python3`.
 
 ```
 dev/                      source
-  _data/                  global data: *.json, *.yml, *.yaml  (global.yml -> {{ global.title }})
-  _templates/includes/    partials for {% include %} / {% render %}
-  _templates/layouts/     layouts, referenced with `layout: page` in front matter
+  data/                   global data: *.json, *.yml, *.yaml  (global.yml -> {{ global.title }})
+  templates/includes/     partials for {% include %} / {% render %}
+  templates/layouts/      layouts, referenced with `layout: page` in front matter
   assets/ css/ js/        copied to ./public unchanged
   index.md                pages: .md, .html, .liquid
 public/                   development build (git-ignored)
@@ -176,8 +176,8 @@ Configure the production build in the `deploy` block of `site.config.json`:
   - Nothing checks references. If a page links to `/_draft/`, or a CSS file
     imports `_partial.css`, that link breaks in production. Don't use `_` for
     files that production needs.
-  - The data, layouts and includes folders (`_data`, `_templates`) are not
-    affected.
+  - The data, layouts and includes folders are not affected, even if you
+    give them Eleventy-style names like `_data` and `_templates`.
   - Set it to `false` to publish everything.
 - **`keep`** lists files in `docs/` that a deploy never deletes, such as the
   `CNAME` file for a custom domain. Everything else in `docs/` that the build
@@ -365,7 +365,7 @@ To generate a paginated listing for every tag and/or category, add them to
 }
 ```
 
-The layout (`dev/_templates/layouts/tag.liquid`) uses `paginator` just like
+The layout (`dev/templates/layouts/tag.liquid`) uses `paginator` just like
 the blog example above. In the `permalink`, `:tag` / `:cat` is replaced with
 the slugified name. `{{ tag }}` / `{{ category }}` holds the raw name. All
 categories are also available as `{{ categories.<name> }}`.
